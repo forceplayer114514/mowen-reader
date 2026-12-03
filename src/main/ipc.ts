@@ -66,7 +66,7 @@ import {
 import { listModels, streamChat, fetchLlmUsage } from './llm/client'
 import { bindSessionLifecycle, createSessionRegistry } from './llm/session'
 import { opencodeSessionScope } from './llm/session-id'
-import { llmRequestContext } from './llm/request-context'
+import { llmRequestContext, resolveLlmEndpoint } from './llm/request-context'
 import { dbFile } from './paths'
 import { clearApiKey, readApiKey, setApiKey } from './secrets'
 import { abortTranslation, disposeTranslation, registerTranslationIpc } from './translation-ipc'
@@ -484,7 +484,7 @@ export function registerIpc(): void {
 
   // 只回答有没有设过。任何返回密钥内容的通道都是违规的。
   ipcMain.handle('secrets:hasApiKey', () => {
-    const endpoint = getSetting(database(), 'llmEndpoint') ?? ''
+    const { endpoint } = resolveLlmEndpoint(database())
     if (!endpoint) return false
     try {
       assertSafeLlmEndpoint(endpoint)
@@ -495,11 +495,10 @@ export function registerIpc(): void {
     }
   })
 
-  // 存密钥时把"此刻设置里的接口地址"一起锁进同一份密文。用户实际的填写顺序
-  // 就是先地址后密钥,所以这里要求地址必须已经填好——没有地址就没有可以
-  // 绑定的收件人,存下来的密钥将来只能靠"信当时的设置"来决定发给谁,那正是
-  // 要堵的洞。地址本身也先过一遍安全校验,免得用户填完密钥、发起对话时才
-  // 被告知地址不能用。
+  // 存密钥时把"这次实际会发往哪个地址"一起锁进同一份密文。以前这里要求用户
+  // 先填好地址——现在选的是带预设的服务(OpenCode Go)时,地址由预设给出,
+  // 用户只填密钥也能存:否则"只填密钥就好"这件事在第一步就被卡住了。
+  // 地址本身仍然要先过一遍安全校验,免得用户存完、发起对话时才被告知不能用。
   ipcMain.handle('secrets:setApiKey', (_e, key: string) => {
     // 隔壁 settings:set 已经在做同样的检查,这里不能漏:传进来一个数字会
     // 一路写进文件,下次读出来整段信封被当成密钥、地址为空,报的却是
@@ -510,9 +509,9 @@ export function registerIpc(): void {
       clearApiKey()
       return
     }
-    const endpoint = getSetting(database(), 'llmEndpoint') ?? ''
+    const { endpoint } = resolveLlmEndpoint(database())
     if (!endpoint) {
-      throw new Error('请先在设置里填好接口地址,再填写 API 密钥——密钥会和填写时的接口地址绑定')
+      throw new Error('请先在设置里选好服务(或自己填一个接口地址),再填写 API 密钥——密钥会和接口地址绑定')
     }
     assertSafeLlmEndpoint(endpoint)
     setApiKey(key, llmEndpointOrigin(endpoint))
@@ -520,17 +519,16 @@ export function registerIpc(): void {
   ipcMain.handle('secrets:clearApiKey', () => clearApiKey())
 
   ipcMain.handle('llm:listModels', async () => {
-    const endpoint = getSetting(database(), 'llmEndpoint') ?? ''
-    if (!endpoint) throw new Error('请先填写接口地址')
+    const { provider, endpoint } = resolveLlmEndpoint(database())
+    if (!endpoint) throw new Error('请先选择服务或填写接口地址')
     assertSafeLlmEndpoint(endpoint)
     const stored = readApiKey()
     if (!stored) throw new Error('请先填写 API 密钥')
     assertKeyBoundToEndpoint(stored.origin, endpoint)
-    const { provider, headers } = llmRequestContext(database(), 'models')
     return listModels({
       endpoint,
       apiKey: stored.key,
-      headers,
+      headers: llmRequestContext(database(), 'models').headers,
       // 预设给了清单地址就用它(OpenCode Go 的清单不在聊天基址下面),
       // 没给就还是老行为,在基址后面接 /models。
       modelsEndpoint: provider.modelsUrl
@@ -540,14 +538,14 @@ export function registerIpc(): void {
   // 套餐用量。没有可查额度的服务(自定义接口)直接回一句人话,不假装有。
   // 和 listModels 一样:地址先过安全校验、密钥必须绑定在这个地址上,才发出去。
   ipcMain.handle('llm:usage', async () => {
-    const endpoint = getSetting(database(), 'llmEndpoint') ?? ''
-    if (!endpoint) throw new Error('请先填写接口地址')
+    const { provider, endpoint } = resolveLlmEndpoint(database())
+    if (!endpoint) throw new Error('请先选择服务或填写接口地址')
     assertSafeLlmEndpoint(endpoint)
-    const { provider, headers } = llmRequestContext(database(), 'usage')
-    if (!provider.usageUrl) throw new Error('当前接口没有可查询的用量')
+    if (!provider.usageUrl) throw new Error('当前服务没有可查询的用量')
     const stored = readApiKey()
     if (!stored) throw new Error('请先填写 API 密钥')
     assertKeyBoundToEndpoint(stored.origin, endpoint)
+    const { headers } = llmRequestContext(database(), 'usage')
     return fetchLlmUsage({ url: provider.usageUrl, apiKey: stored.key, headers })
   })
 
@@ -557,13 +555,15 @@ export function registerIpc(): void {
       (typeof input.conversationId !== 'string' || !getConversation(db, input.conversationId))) {
       throw new Error('对话不存在，无法保存回答')
     }
-    const endpoint = getSetting(db, 'llmEndpoint') ?? ''
+    // 地址留空时用服务预设自带的那一个(见 resolveLlmEndpoint):选了 OpenCode Go
+    // 就只需要填密钥,不必再抄一遍接入点。
+    const { endpoint } = resolveLlmEndpoint(db)
     const model = getSetting(db, 'llmModel') ?? ''
 
     // 分开说是必须的:两者共用一句"都去填一下"的话,用户看到提示时并不知道
     // 到底是哪一项真的没填,还要自己回设置页逐个对照检查。
-    if (!endpoint && !model) throw new Error('还没有配置接口地址和模型名,请先到设置里填写')
-    if (!endpoint) throw new Error('还没有配置接口地址,请先到设置里填写')
+    if (!endpoint && !model) throw new Error('还没有选择服务、也没有填模型名,请先到设置里配置')
+    if (!endpoint) throw new Error('还没有选择服务(或填写接口地址),请先到设置里配置')
     if (!model) throw new Error('还没有配置模型名,请先到设置里填写')
 
     // 必须在密钥被交出去之前校验地址。被攻破的渲染层能把 llmEndpoint 改成

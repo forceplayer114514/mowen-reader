@@ -305,6 +305,44 @@ describe('llm:listModels 复用密钥地址绑定', () => {
     })
   })
 
+  it('选了 Go 之后只填密钥就行:地址留空也按套餐的接入点走', async () => {
+    // 用户的实际顺序就是这样:选服务 → 贴密钥,根本不会去碰接入点。
+    call('settings:set', null, 'llmProvider', 'opencode-go')
+    call('settings:set', null, 'llmEndpoint', '')
+    mocks.listModels.mockResolvedValueOnce({ models: ['kimi-k3'], endpoint: '' })
+
+    // 存密钥这一步以前会因为"没有接口地址"直接拒绝;现在按预设解析出地址再绑定。
+    expect(() => call('secrets:setApiKey', null, 'sk-go')).not.toThrow()
+    expect(call('secrets:hasApiKey', null)).toBe(true)
+
+    await call('llm:listModels', null)
+    const options = mocks.listModels.mock.calls.at(-1)?.[0] as {
+      endpoint: string
+      modelsEndpoint: string
+      headers: Record<string, string>
+    }
+    expect(options.endpoint).toBe('https://opencode.ai/inference/go/openai/v1')
+    expect(options.modelsEndpoint).toBe('https://opencode.ai/inference/go/v1/models')
+    expect(options.headers['x-opencode-session']).toMatch(/^ses_/)
+  })
+
+  it('地址留空时发对话也用预设的接入点', async () => {
+    call('settings:set', null, 'llmProvider', 'opencode-go')
+    call('settings:set', null, 'llmEndpoint', '')
+    call('settings:set', null, 'llmModel', 'kimi-k3')
+    call('secrets:setApiKey', null, 'sk-go')
+    mocks.streamChat.mockImplementationOnce(() => Promise.resolve())
+    await call('chat:start', fakeSender(), { messages: [{ role: 'user', content: '你好' }] })
+    await flush()
+
+    const options = mocks.streamChat.mock.calls.at(-1)?.[0] as {
+      endpoint: string
+      headers: Record<string, string>
+    }
+    expect(options.endpoint).toBe('https://opencode.ai/inference/go/openai/v1')
+    expect(options.headers['x-opencode-session']).toMatch(/^ses_/)
+  })
+
   it('换成 OpenCode Go 套餐之后,取模型走 Go 的清单地址并带上会话头', async () => {
     call('settings:set', null, 'llmProvider', 'opencode-go')
     call('settings:set', null, 'llmEndpoint', 'https://opencode.ai/inference/go/openai/v1')

@@ -48,3 +48,18 @@ export function llmRequestContext(
   const sessionId = provider.sessionHeader ? opencodeSessionId(scope) : null
   return { provider, headers: llmRequestHeaders(provider, { sessionId, appVersion }) }
 }
+
+/**
+ * 这次该往哪个地址发:设置里填了就用填的,没填就用服务预设自带的那一个。
+ *
+ * OpenCode Go 这类"接入点由套餐固定"的服务,用户手里只有一把密钥——再让他抄一遍
+ * 地址,是把这个客户端本来就知道的事推回给人,抄错一个字就变成 404 或者 401。
+ * 所以留空即用预设,而且所有用到地址的地方都走这一处:保存密钥、取模型、查用量、
+ * 发对话、整本书翻译,谁都不许自己再读一遍 llmEndpoint 拼一个出来——那样迟早
+ * 有一处漏了"留空回退",于是设置页显示能用、某个功能偏偏报"还没配置接口地址"。
+ */
+export function resolveLlmEndpoint(db: Db): { provider: LlmProviderPreset; endpoint: string } {
+  const provider = resolveProvider(getSetting(db, 'llmProvider'))
+  const saved = (getSetting(db, 'llmEndpoint') ?? '').trim()
+  return { provider, endpoint: saved || provider.endpoint }
+}

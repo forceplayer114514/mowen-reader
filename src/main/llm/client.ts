@@ -247,9 +247,15 @@ async function listModelsAt(options: ListModelsOptions, endpoint: string): Promi
   }
 
   try {
-    const parsed = JSON.parse(body) as { data?: { id?: unknown }[] }
+    const parsed = JSON.parse(body) as {
+      data?: { id?: unknown; type?: unknown }[]
+    }
     const models = [...new Set(
       (Array.isArray(parsed.data) ? parsed.data : [])
+        // 目录里可能混着不属于对话的模型:OpenCode Go 的清单就同时返回
+        // decision 与 embedding 两类,选中它们去聊天只会换来一个 400。
+        // 没有 type 字段的服务照旧全收(OpenAI 原生清单就是这样)。
+        .filter((item) => item?.type === undefined || item?.type === 'chat')
         .map((item) => item?.id)
         .filter((id): id is string => typeof id === 'string' && id.length > 0)
     )]

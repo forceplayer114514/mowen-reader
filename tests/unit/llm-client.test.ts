@@ -386,8 +386,35 @@ describe('模型列表', () => {
     expect((fetchImpl.mock.calls[0] as unknown as [string])[0]).toBe('https://example.invalid/go/v1/models')
   })
 
-  it('额外请求头跟着清单请求一起发出去', async () => {
-    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ data: [{ id: 'm' }] })))
+  it('目录里混着不能对话的模型时只留下 chat 那一类', async () => {
+    // OpenCode Go 的清单就是这个样子:decision/embedding 与 chat 混在同一个 data 里。
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
+      data: [
+        { id: 'kimi-k3', type: 'chat' },
+        { id: 'jev-1.14', type: 'decision' },
+        { id: 'text-embedding-3-small', type: 'embedding' },
+        { id: 'glm-5.3', type: 'chat' }
+      ]
+    })))
+    await expect(listModels({
+      endpoint: 'https://example.invalid/v1',
+      apiKey: 'sk-test',
+      fetchImpl: fetchImpl as unknown as typeof fetch
+    })).resolves.toEqual({ models: ['kimi-k3', 'glm-5.3'], endpoint: 'https://example.invalid/v1' })
+  })
+
+  it('清单里没有 type 字段时照旧全收,不误伤普通 OpenAI 兼容服务', async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
+      data: [{ id: 'gpt-4o-mini' }, { id: 'gpt-4o' }]
+    })))
+    await expect(listModels({
+      endpoint: 'https://example.invalid/v1',
+      apiKey: 'sk-test',
+      fetchImpl: fetchImpl as unknown as typeof fetch
+    })).resolves.toEqual({ models: ['gpt-4o-mini', 'gpt-4o'], endpoint: 'https://example.invalid/v1' })
+  })
+
+  it('额外请求头跟着清单请求一起发出去', async () => {    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ data: [{ id: 'm' }] })))
     await listModels({
       endpoint: 'https://example.invalid/v1',
       apiKey: 'sk-test',

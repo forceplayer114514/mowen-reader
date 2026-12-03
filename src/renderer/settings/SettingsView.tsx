@@ -71,6 +71,8 @@ export default function SettingsView({ onBack }: Props) {
   const [busy, setBusy] = useState(false)
   const [fetchingModels, setFetchingModels] = useState(false)
   const [testing, setTesting] = useState(false)
+  // 当前预设:地址留空、只填密钥、模型候选都要看它,所以放在最前面算一次。
+  const activeProvider = resolveProvider(provider)
   const mounted = useRef(true)
   const testSequence = useRef(0)
   const testOperation = useRef<{
@@ -95,8 +97,12 @@ export default function SettingsView({ onBack }: Props) {
       window.api.hasApiKey()
     ]).then(([savedEndpoint, savedProvider, savedModel, savedPrompt, savedLimit, hasKey]) => {
       if (cancelled) return
+      const nextProvider = initialProvider(savedProvider, savedEndpoint)
       setEndpoint(savedEndpoint ?? '')
-      setProvider(initialProvider(savedProvider, savedEndpoint))
+      setProvider(nextProvider)
+      // 预设自带的候选模型直接铺进下拉:用户只填一把密钥时,模型也得能选,
+      // 不能逼他先点一次"获取模型"才能填完设置。
+      setModels([...resolveProvider(nextProvider).models])
       setModel(savedModel ?? '')
       setPrompt(savedPrompt ?? DEFAULT_SYSTEM_PROMPT)
       setLimit(String(readLimit(savedLimit)))
@@ -118,12 +124,15 @@ export default function SettingsView({ onBack }: Props) {
 
   async function save(): Promise<boolean> {
     const parsedLimit = Number(limit)
-    if (!endpoint.trim()) {
-      if (mounted.current) setStatus('请填写接口地址')
+    // 带预设的服务(OpenCode Go)地址由套餐固定,输入框里根本不该由用户来填;
+    // 只有"自定义"才真的需要他写一个地址。
+    const endpointValue = activeProvider.endpoint || endpoint.trim()
+    if (!endpointValue) {
+      if (mounted.current) setStatus('请先选择服务,或自己填一个接口地址')
       return false
     }
     if (!model.trim()) {
-      if (mounted.current) setStatus('请填写模型名')
+      if (mounted.current) setStatus('请选择或填写模型名')
       return false
     }
     if (!Number.isFinite(parsedLimit) || parsedLimit <= 0) {
@@ -138,9 +147,9 @@ export default function SettingsView({ onBack }: Props) {
     try {
       // Keep this order: the secret is encrypted with the endpoint currently in
       // the main-process settings table. A blank key intentionally leaves it alone.
-      // provider 先写:主进程按它决定请求头与模型清单地址,和密钥是否重填无关。
+      // provider 先写:主进程按它决定请求头、模型清单地址,以及"地址留空时用哪个"。
       await window.api.setSetting(SETTING_KEYS.provider, provider)
-      await window.api.setSetting(SETTING_KEYS.endpoint, endpoint.trim())
+      await window.api.setSetting(SETTING_KEYS.endpoint, endpointValue)
       if (apiKey.length > 0) {
         await window.api.setApiKey(apiKey)
         if (mounted.current) setApiKeyInput('')
@@ -184,9 +193,9 @@ export default function SettingsView({ onBack }: Props) {
   }
 
   async function fetchModels(): Promise<void> {
-    const value = endpoint.trim()
+    const value = activeProvider.endpoint || endpoint.trim()
     if (!value) {
-      setStatus('请填写接口地址')
+      setStatus('请先选择服务,或自己填一个接口地址')
       return
     }
     setFetchingModels(true)
@@ -203,7 +212,9 @@ export default function SettingsView({ onBack }: Props) {
       const loaded = await window.api.listModels()
       const configured = await window.api.hasApiKey()
       if (!mounted.current) return
-      if (loaded.endpoint !== value) {
+      // 预设服务的地址是固定的,不把"实际取清单用的地址"写回输入框——那会把
+      // 一个只读字段改成别的值,用户下次看到的就是一个他没填过的地址。
+      if (!activeProvider.endpoint && loaded.endpoint !== value) {
         await window.api.setSetting(SETTING_KEYS.endpoint, loaded.endpoint)
         setEndpoint(loaded.endpoint)
       }
@@ -216,8 +227,6 @@ export default function SettingsView({ onBack }: Props) {
       if (mounted.current) setFetchingModels(false)
     }
   }
-
-  const activeProvider = resolveProvider(provider)
 
   /**
    * 换预设:把地址和候选模型换成这个预设自带的那套。
@@ -399,7 +408,20 @@ export default function SettingsView({ onBack }: Props) {
             </label>
             <label>
               <span>接口地址</span>
-              <input data-testid="settings-endpoint" value={endpoint} onChange={(e) => setEndpoint(e.target.value)} placeholder="https://api.openai.com/v1" />
+              <input
+                data-testid="settings-endpoint"
+                value={activeProvider.endpoint || endpoint}
+                onChange={(e) => setEndpoint(e.target.value)}
+                // 预设服务的接入点由套餐固定,不需要也不应该让用户抄一遍;
+                // 真要换成自建/代理地址,选「自定义」那边去填。
+                readOnly={Boolean(activeProvider.endpoint)}
+                placeholder="https://api.openai.com/v1"
+              />
+              <small>
+                {activeProvider.endpoint
+                  ? '由所选服务决定，不用填；要换地址请选「自定义」。'
+                  : '填到 /v1 为止，程序自己接 /chat/completions。'}
+              </small>
             </label>
             <label>
               <span>API 密钥</span>

@@ -18,7 +18,7 @@ import {
 } from './book-segments'
 import { streamChat } from './llm/client'
 import { assertKeyBoundToEndpoint, assertSafeLlmEndpoint, llmEndpointOrigin } from './llm/endpoint'
-import { llmRequestContext } from './llm/request-context'
+import { llmRequestContext, resolveLlmEndpoint } from './llm/request-context'
 import { readApiKey } from './secrets'
 
 const TRANSLATE_TIMEOUT_MS = 60_000
@@ -36,10 +36,10 @@ function requireLlm(db: Db): {
   apiKey: string
   headers: Record<string, string>
 } {
-  const endpoint = getSetting(db, 'llmEndpoint') ?? ''
+  const { endpoint } = resolveLlmEndpoint(db)
   const model = getSetting(db, 'llmModel') ?? ''
-  if (!endpoint && !model) throw new Error('还没有配置接口地址和模型名，请先到设置里填写 AI 模型')
-  if (!endpoint) throw new Error('还没有配置接口地址，请先到设置里填写 AI 模型')
+  if (!endpoint && !model) throw new Error('还没有选择服务、也没有填模型名，请先到设置里配置 AI 模型')
+  if (!endpoint) throw new Error('还没有选择服务（或填写接口地址），请先到设置里配置 AI 模型')
   if (!model) throw new Error('还没有配置模型名，请先到设置里填写 AI 模型')
   assertSafeLlmEndpoint(endpoint)
   const stored = readApiKey()

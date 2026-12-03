@@ -87,7 +87,7 @@ EPUB / TXT 页脚的全书页码标为「约」，按固定正文位置估算，
 | Ollama（[OpenAI 兼容文档](https://docs.ollama.com/api/openai-compatibility)） | `http://localhost:11434/v1` | 任意非空值，例如 `ollama` | 填本机已安装的模型 |
 | OpenCode Go 套餐（[官方文档](https://opencode.ai/docs/console/go/)） | 选「OpenCode Go 套餐」后自动填 `https://opencode.ai/inference/go/openai/v1` | 在 [OpenCode Console](https://opencode.ai/console/go) 的 Go 页面生成的 API 密钥 | 点「获取模型」从 Go 目录里选，例如 `kimi-k3` |
 
-设置里的「服务」有两项：**自定义（OpenAI 兼容）** 和你手填的任何服务；**OpenCode Go 套餐** 会把地址、模型候选和用量查询一起配好。选 Go 之后，墨问按官方要求给每个对话带一个稳定的 `x-opencode-session` 请求头（服务端据此路由并复用提示词缓存，所以同一个对话每轮都是同一个号，换一次启动也不变），并在 User-Agent 里报自己的名字。模型清单取自 `https://opencode.ai/inference/go/v1/models`，和聊天地址不是同一个前缀，所以由预设单独指出，不需要手动拼。设置页的「查询用量」会显示滚动 5 小时、本周、本月三段额度。
+设置里的「服务」有两项：**自定义（OpenAI 兼容）** 和你手填的任何服务；**OpenCode Go 套餐** 会把地址、模型候选和用量查询一起配好——选的套餐自带接入点时，接口地址一栏是只读的，**只要贴 API 密钥就行**，不用再抄一遍地址。选 Go 之后，墨问按官方要求给每个对话带一个稳定的 `x-opencode-session` 请求头（服务端据此路由并复用提示词缓存，所以同一个对话每轮都是同一个号，换一次启动也不变），并在 User-Agent 里报自己的名字。模型清单取自 `https://opencode.ai/inference/go/v1/models`，和聊天地址不是同一个前缀，所以由预设单独指出，不需要手动拼；目录里的 decision / embedding 模型会被滤掉，下拉里只剩能对话的那些。设置页的「查询用量」会显示滚动 5 小时、本周、本月三段额度。
 
 API 密钥只由主进程写入操作系统加密存储,不进数据库,也不会同步到其他地方。出于安全考虑,接口地址改变后必须重新填写密钥;远程接口需使用 HTTPS,本机回环地址可使用 HTTP。
 
