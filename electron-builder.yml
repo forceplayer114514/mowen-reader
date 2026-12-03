@@ -15,6 +15,10 @@ mac:
   category: public.app-category.book
   target:
     - target: dmg
+  # 生成物只用 ASCII 名字。中文 productName 在打包/上传那一步会被吞掉,
+  # 之前发布出去的包就变成了 "-0.7.2.dmg" 这种没有名字的文件名,
+  # 用户也没法从文件名看出来哪个是 M 系列、哪个是 Intel。
+  artifactName: Mowen-${version}-${arch}.${ext}
   # 不做签名与公证。用户首次打开需右键→打开,README 有说明。
   identity: null
   hardenedRuntime: false
@@ -27,4 +31,4 @@ win:
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
-  artifactName: ${productName}-${version}-setup.${ext}
+  artifactName: Mowen-${version}-setup.${ext}
