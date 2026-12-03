@@ -1,5 +1,6 @@
 export const SETTING_KEYS = {
   endpoint: 'llmEndpoint',
+  provider: 'llmProvider',
   model: 'llmModel',
   systemPrompt: 'llmSystemPrompt',
   contextLimit: 'llmContextLimit',

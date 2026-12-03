@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { app, BrowserWindow, Menu, safeStorage } from 'electron'
+import { app, BrowserWindow, Menu, MenuItem, safeStorage, type WebContents } from 'electron'
 import { abortAllChats, database, registerIpc } from './ipc'
 import { attachReadingStats, registerReadingStats } from './reading-stats'
 import { initDataDir } from './paths'
@@ -10,6 +10,35 @@ import { attachOnlineLibrary } from './online-library'
 // 保留 v0.1 起一直使用的目录；品牌名仍由下面的 setName 控制。
 app.setPath('userData', process.env.READER_USER_DATA || join(app.getPath('appData'), 'ai-reader'))
 app.setName('墨问')
+
+/**
+ * 右键菜单：复制、剪切、粘贴、全选。
+ *
+ * 这不是锦上添花，是"不用键盘也能拿到正文"的那条路。Windows / Linux 上应用菜单
+ * 是空的（见下面 setApplicationMenu(null)），系统不会替我们提供任何入口；
+ * 正文又跑在 epub.js / PDF 的 iframe 里，右键默认什么也不会弹。于是用户划完一段
+ * 话，除了 Ctrl+C 没有任何办法把文字拿出去——一旦哪次复制没成功，就等于彻底拿不
+ * 出去。补上这个菜单之后，至少还有一条看得见的入口。
+ *
+ * 只在真有可用动作时才弹：空白处右键不应该弹出一个全是灰条的菜单。
+ */
+function attachContextMenu(webContents: WebContents | undefined): void {
+  if (!webContents) return
+  webContents.on('context-menu', (_event, params) => {
+    const hasSelection = params.selectionText.trim().length > 0
+    const items: MenuItem[] = []
+    if (params.isEditable) {
+      items.push(new MenuItem({ label: '剪切', role: 'cut', enabled: params.editFlags.canCut }))
+    }
+    items.push(new MenuItem({ label: '复制', role: 'copy', enabled: hasSelection || params.editFlags.canCopy }))
+    if (params.isEditable) {
+      items.push(new MenuItem({ label: '粘贴', role: 'paste', enabled: params.editFlags.canPaste }))
+    }
+    items.push(new MenuItem({ label: '全选', role: 'selectAll' }))
+    if (!hasSelection && !params.isEditable) return
+    Menu.buildFromTemplate(items).popup({ window: BrowserWindow.fromWebContents(webContents) ?? undefined })
+  })
+}
 
 function createWindow(): void {
   const win = new BrowserWindow({
@@ -27,6 +56,7 @@ function createWindow(): void {
     }
   })
 
+  attachContextMenu(win.webContents)
   attachOnlineLibrary(win)
   attachReadingStats(win, database)
 

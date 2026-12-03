@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { CreateHighlightInput, HighlightRecord } from '../shared/highlight-types'
 import type { CreateVocabInput, VocabRecord } from '../shared/vocab-types'
+import type { LlmUsage } from '../shared/llm-providers'
 import type { TranslationSnapshot } from '../shared/translation-types'
 import type { ReadingStats } from '../shared/reading-stats'
 import type { PdfOcrInput, PdfOcrResult, PdfOcrProgress, PdfPosition } from '../shared/pdf-ocr-types'
@@ -162,6 +163,9 @@ const api = {
   setApiKey: (key: string): Promise<void> => ipcRenderer.invoke('secrets:setApiKey', key),
   clearApiKey: (): Promise<void> => ipcRenderer.invoke('secrets:clearApiKey'),
   listModels: (): Promise<{ models: string[]; endpoint: string }> => ipcRenderer.invoke('llm:listModels'),
+  // 套餐用量(滚动 5 小时 / 每周 / 每月)。没有额度接口的服务会抛一句人话,
+  // 设置页照常把这句话显示出来,不做特殊分支。
+  llmUsage: (): Promise<LlmUsage> => ipcRenderer.invoke('llm:usage'),
 
   startChat: (input: StartChatInput): Promise<string> => ipcRenderer.invoke('chat:start', input),
   abortChat: (requestId: string): Promise<void> => ipcRenderer.invoke('chat:abort', requestId),

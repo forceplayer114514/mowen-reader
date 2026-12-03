@@ -6,6 +6,14 @@ import {
   DEFAULT_SYSTEM_PROMPT,
   SETTING_KEYS
 } from './defaults'
+import {
+  CUSTOM_PROVIDER,
+  LLM_PROVIDERS,
+  isPresetEndpoint,
+  resolveProvider,
+  type LlmProviderId,
+  type LlmUsage
+} from '@shared/llm-providers'
 
 interface Props {
   onBack: () => void
@@ -18,14 +26,47 @@ function readLimit(value: string | null): number {
   return Number.isFinite(number) && number > 0 ? number : DEFAULT_CONTEXT_LIMIT
 }
 
+/**
+ * 读回设置时该把下拉定在哪个选项。
+ *
+ * 存了 provider 就信它;没有这个设置项(升级上来的老用户)时再看接口地址:
+ * 地址正好等于某个预设自带的基址,就认成那个预设——手动把 Go 的地址贴进来
+ * 的人,不应该因为没点过下拉就享受不到"每个会话带 session 头"这件事。
+ */
+function initialProvider(savedProvider: string | null, savedEndpoint: string | null): LlmProviderId {
+  const saved = resolveProvider(savedProvider)
+  if (saved.id !== CUSTOM_PROVIDER.id || savedProvider) return saved.id
+  const byEndpoint = LLM_PROVIDERS.find(
+    (item) => item.endpoint !== '' && item.endpoint === (savedEndpoint ?? '').trim()
+  )
+  return byEndpoint?.id ?? CUSTOM_PROVIDER.id
+}
+
+const USAGE_LABELS: { key: keyof LlmUsage; label: string }[] = [
+  { key: 'rolling', label: '5 小时' },
+  { key: 'weekly', label: '本周' },
+  { key: 'monthly', label: '本月' }
+]
+
+function usageReset(meter: { resetsAt: string | null }): string {
+  if (!meter.resetsAt) return ''
+  const when = new Date(meter.resetsAt)
+  if (Number.isNaN(when.getTime())) return ''
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  return ` · ${pad(when.getMonth() + 1)}-${pad(when.getDate())} ${pad(when.getHours())}:${pad(when.getMinutes())} 重置`
+}
+
 export default function SettingsView({ onBack }: Props) {
   const [endpoint, setEndpoint] = useState('')
+  const [provider, setProvider] = useState<LlmProviderId>(CUSTOM_PROVIDER.id)
   const [model, setModel] = useState('')
   const [apiKey, setApiKeyInput] = useState('')
   const [prompt, setPrompt] = useState(DEFAULT_SYSTEM_PROMPT)
   const [limit, setLimit] = useState(String(DEFAULT_CONTEXT_LIMIT))
   const [keyConfigured, setKeyConfigured] = useState(false)
   const [models, setModels] = useState<string[]>([])
+  const [usage, setUsage] = useState<LlmUsage | null>(null)
+  const [usageBusy, setUsageBusy] = useState(false)
   const [status, setStatus] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [fetchingModels, setFetchingModels] = useState(false)
@@ -47,13 +88,15 @@ export default function SettingsView({ onBack }: Props) {
     let cancelled = false
     void Promise.all([
       window.api.getSetting(SETTING_KEYS.endpoint),
+      window.api.getSetting(SETTING_KEYS.provider),
       window.api.getSetting(SETTING_KEYS.model),
       window.api.getSetting(SETTING_KEYS.systemPrompt),
       window.api.getSetting(SETTING_KEYS.contextLimit),
       window.api.hasApiKey()
-    ]).then(([savedEndpoint, savedModel, savedPrompt, savedLimit, hasKey]) => {
+    ]).then(([savedEndpoint, savedProvider, savedModel, savedPrompt, savedLimit, hasKey]) => {
       if (cancelled) return
       setEndpoint(savedEndpoint ?? '')
+      setProvider(initialProvider(savedProvider, savedEndpoint))
       setModel(savedModel ?? '')
       setPrompt(savedPrompt ?? DEFAULT_SYSTEM_PROMPT)
       setLimit(String(readLimit(savedLimit)))
@@ -95,6 +138,8 @@ export default function SettingsView({ onBack }: Props) {
     try {
       // Keep this order: the secret is encrypted with the endpoint currently in
       // the main-process settings table. A blank key intentionally leaves it alone.
+      // provider 先写:主进程按它决定请求头与模型清单地址,和密钥是否重填无关。
+      await window.api.setSetting(SETTING_KEYS.provider, provider)
       await window.api.setSetting(SETTING_KEYS.endpoint, endpoint.trim())
       if (apiKey.length > 0) {
         await window.api.setApiKey(apiKey)
@@ -147,6 +192,9 @@ export default function SettingsView({ onBack }: Props) {
     setFetchingModels(true)
     setStatus('正在获取模型…')
     try {
+      // 先写 provider 再写地址:主进程取清单时要按预设决定走哪个地址、带哪些头,
+      // 只写地址的话下拉切换之后点"获取模型"用的还是上一次的预设。
+      await window.api.setSetting(SETTING_KEYS.provider, provider)
       await window.api.setSetting(SETTING_KEYS.endpoint, value)
       if (apiKey.length > 0) {
         await window.api.setApiKey(apiKey)
@@ -166,6 +214,49 @@ export default function SettingsView({ onBack }: Props) {
       if (mounted.current) setStatus(error instanceof Error ? error.message : '获取模型失败')
     } finally {
       if (mounted.current) setFetchingModels(false)
+    }
+  }
+
+  const activeProvider = resolveProvider(provider)
+
+  /**
+   * 换预设:把地址和候选模型换成这个预设自带的那套。
+   *
+   * 只在"地址是空的"或者"地址正好是某个预设的基址"时才覆盖输入框——
+   * 用户自己手填过别的地址时,一次下拉切换不该把他填的东西悄悄抹掉。
+   */
+  function changeProvider(next: LlmProviderId): void {
+    const preset = resolveProvider(next)
+    setProvider(next)
+    setUsage(null)
+    setModels([...preset.models])
+    setStatus(null)
+    if (preset.endpoint && (endpoint.trim() === '' || isPresetEndpoint(endpoint))) {
+      setEndpoint(preset.endpoint)
+    }
+    if (preset.models.length > 0 && !preset.models.includes(model)) {
+      setModel(preset.models[0])
+    }
+  }
+
+  /** 查一次套餐用量。没有额度接口的服务会在主进程那边就回一句人话。 */
+  async function fetchUsage(): Promise<void> {
+    if (usageBusy) return
+    setUsageBusy(true)
+    setStatus('正在查询用量…')
+    try {
+      const loaded = await window.api.llmUsage()
+      if (!mounted.current) return
+      setUsage(loaded)
+      setStatus(
+        loaded.rolling || loaded.weekly || loaded.monthly
+          ? '用量已更新'
+          : '这个服务没有回报用量'
+      )
+    } catch (error) {
+      if (mounted.current) setStatus(error instanceof Error ? error.message : '查询用量失败')
+    } finally {
+      if (mounted.current) setUsageBusy(false)
     }
   }
 
@@ -294,6 +385,19 @@ export default function SettingsView({ onBack }: Props) {
           </div>
           <div className="settings__fields">
             <label>
+              <span>服务</span>
+              <select
+                data-testid="settings-provider"
+                value={provider}
+                onChange={(e) => changeProvider(e.target.value as LlmProviderId)}
+              >
+                {LLM_PROVIDERS.map((item) => (
+                  <option value={item.id} key={item.id}>{item.label}</option>
+                ))}
+              </select>
+              <small>{activeProvider.summary}</small>
+            </label>
+            <label>
               <span>接口地址</span>
               <input data-testid="settings-endpoint" value={endpoint} onChange={(e) => setEndpoint(e.target.value)} placeholder="https://api.openai.com/v1" />
             </label>
@@ -323,7 +427,51 @@ export default function SettingsView({ onBack }: Props) {
               </div>
             </label>
           </div>
-          <p className="settings__hint">接口地址改变后需重新填写 API 密钥；留空密钥并保存会保留原密钥。</p>
+          {activeProvider.usageUrl && (
+            <div className="settings__usage" data-testid="settings-usage">
+              <div className="settings__usage-head">
+                <span>套餐用量</span>
+                <button
+                  type="button"
+                  className="button--ghost"
+                  data-testid="settings-usage-refresh"
+                  onClick={() => void fetchUsage()}
+                  disabled={busy || usageBusy || !keyConfigured}
+                >
+                  {usageBusy ? '查询中…' : '查询用量'}
+                </button>
+              </div>
+              {usage ? (
+                <div className="settings__usage-meters">
+                  {USAGE_LABELS.map(({ key, label }) => {
+                    const meter = usage[key]
+                    if (!meter) return null
+                    return (
+                      <div className="settings__usage-meter" key={key}>
+                        <strong>{label}</strong>
+                        <span data-testid={`settings-usage-${key}`}>
+                          {meter.status === 'ok' ? `已用 ${meter.percent}%` : `已用满 ${meter.percent}%`}
+                          {usageReset(meter)}
+                        </span>
+                        <div className="settings__usage-bar">
+                          <span style={{ width: `${meter.percent}%` }} />
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              ) : (
+                <p className="settings__hint">
+                  用量来自服务端的额度接口，需要先保存密钥。三段分别是滚动 5 小时、本周与本月额度。
+                </p>
+              )}
+            </div>
+          )}
+          <p className="settings__hint">
+            {activeProvider.id === 'opencode-go'
+              ? '密钥在 OpenCode Console 的 Go 页面生成；模型清单来自 Go 的公开目录，点“获取模型”可刷新。接口地址改变后需重新填写 API 密钥。'
+              : '接口地址改变后需重新填写 API 密钥；留空密钥并保存会保留原密钥。'}
+          </p>
           <div className={`settings__status${status?.includes('失败') || status?.includes('错误') ? ' settings__status--error' : ''}`} data-testid="settings-status" role="status" aria-live="polite">
             {status ?? '填写连接信息后，可以先获取模型或测试连通性。'}
           </div>

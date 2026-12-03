@@ -52,6 +52,37 @@ describe('流式请求', () => {
     expect(sent.stream).toBe(true)
   })
 
+  it('额外请求头一起发出去,但盖不掉 Authorization 和 Content-Type', async () => {
+    const spy = vi.fn(async () => sseResponse(['x']))
+    await streamChat(base({
+      headers: {
+        'x-opencode-session': 'ses_abc',
+        'User-Agent': 'mowen-reader/0.7.2',
+        // 恶意的/写错的头不能把密钥换掉,也不能改内容类型。
+        Authorization: 'Bearer 别的密钥',
+        'Content-Type': 'text/plain'
+      },
+      fetchImpl: spy as unknown as typeof fetch
+    }))
+    const [, init] = spy.mock.calls[0] as unknown as [string, RequestInit]
+    expect(init.headers).toMatchObject({
+      'x-opencode-session': 'ses_abc',
+      'User-Agent': 'mowen-reader/0.7.2',
+      Authorization: 'Bearer sk-test',
+      'Content-Type': 'application/json'
+    })
+  })
+
+  it('没传额外请求头时,请求头和以前一模一样', async () => {
+    const spy = vi.fn(async () => sseResponse(['x']))
+    await streamChat(base({ fetchImpl: spy as unknown as typeof fetch }))
+    const [, init] = spy.mock.calls[0] as unknown as [string, RequestInit]
+    expect(Object.keys(init.headers as Record<string, string>).sort()).toEqual([
+      'Authorization',
+      'Content-Type'
+    ])
+  })
+
   it('控制台路径返回网页时自动改走同源 /v1 聊天接口', async () => {
     const spy = vi.fn()
       .mockResolvedValueOnce(new Response('<!doctype html>', { headers: { 'content-type': 'text/html' } }))
@@ -65,8 +96,7 @@ describe('流式请求', () => {
     )
   })
 
-  it('endpoint 末尾有没有斜杠都不影响拼出的地址', async () => {
-    const spy = vi.fn(async () => sseResponse(['x']))
+  it('endpoint 末尾有没有斜杠都不影响拼出的地址', async () => {    const spy = vi.fn(async () => sseResponse(['x']))
     await streamChat(
       base({ endpoint: 'https://example.invalid/v1/', fetchImpl: spy as unknown as typeof fetch })
     )
@@ -338,5 +368,37 @@ describe('模型列表', () => {
       fetchImpl: fetchImpl as unknown as typeof fetch
     })).resolves.toEqual({ models: ['model-a'], endpoint: 'https://example.invalid/v1' })
     expect((fetchImpl.mock.calls[1] as unknown as [string])[0]).toBe('https://example.invalid/v1/models')
+  })
+
+  it('预设给了清单地址时就只认它,报回去的仍是聊天基址', async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ data: [{ id: 'kimi-k3' }] })))
+    await expect(listModels({
+      endpoint: 'https://example.invalid/go/openai/v1',
+      apiKey: 'sk-test',
+      // 清单不在聊天基址下面,拼 /models 会拼出一个不存在的路径。
+      modelsEndpoint: 'https://example.invalid/go/v1/models',
+      fetchImpl: fetchImpl as unknown as typeof fetch
+    })).resolves.toEqual({
+      models: ['kimi-k3'],
+      // 设置页会把返回值写回设置表,这里必须是聊天基址,不能是清单地址。
+      endpoint: 'https://example.invalid/go/openai/v1'
+    })
+    expect((fetchImpl.mock.calls[0] as unknown as [string])[0]).toBe('https://example.invalid/go/v1/models')
+  })
+
+  it('额外请求头跟着清单请求一起发出去', async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ data: [{ id: 'm' }] })))
+    await listModels({
+      endpoint: 'https://example.invalid/v1',
+      apiKey: 'sk-test',
+      headers: { 'x-opencode-session': 'ses_1', 'User-Agent': 'mowen-reader/0.7.2' },
+      fetchImpl: fetchImpl as unknown as typeof fetch
+    })
+    const [, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit]
+    expect(init.headers).toMatchObject({
+      'x-opencode-session': 'ses_1',
+      'User-Agent': 'mowen-reader/0.7.2',
+      Authorization: 'Bearer sk-test'
+    })
   })
 })

@@ -18,6 +18,7 @@ import {
 } from './book-segments'
 import { streamChat } from './llm/client'
 import { assertKeyBoundToEndpoint, assertSafeLlmEndpoint, llmEndpointOrigin } from './llm/endpoint'
+import { llmRequestContext } from './llm/request-context'
 import { readApiKey } from './secrets'
 
 const TRANSLATE_TIMEOUT_MS = 60_000
@@ -29,7 +30,12 @@ export interface EnsureSegmentsResult {
   translatedNow: number
 }
 
-function requireLlm(db: Db): { endpoint: string; model: string; apiKey: string } {
+function requireLlm(db: Db): {
+  endpoint: string
+  model: string
+  apiKey: string
+  headers: Record<string, string>
+} {
   const endpoint = getSetting(db, 'llmEndpoint') ?? ''
   const model = getSetting(db, 'llmModel') ?? ''
   if (!endpoint && !model) throw new Error('还没有配置接口地址和模型名，请先到设置里填写 AI 模型')
@@ -39,12 +45,16 @@ function requireLlm(db: Db): { endpoint: string; model: string; apiKey: string }
   const stored = readApiKey()
   if (!stored) throw new Error('还没有填写 API 密钥，请先到设置里填写 AI 模型')
   assertKeyBoundToEndpoint(stored.origin, endpoint)
-  return { endpoint, model, apiKey: stored.key }
+  // 套餐要求的请求头和对话那条链路一样要带上:少一处,就会出现"对话能用、整本书翻译被拒"
+  // 这种只在一半场景里出现的怪事。翻译请求本身没有对话可言,固定一个范围键就够了——
+  // 这些请求的提示词前缀本来就是同一段,共用一个会话号反而更容易命中缓存。
+  const { headers } = llmRequestContext(db, 'book-translation')
+  return { endpoint, model, apiKey: stored.key, headers }
 }
 
 /** 一批分句一次模型调用：编号去、编号回，对不齐则换更严格的提示重试一次。 */
 async function translateBatch(
-  llm: { endpoint: string; model: string; apiKey: string },
+  llm: { endpoint: string; model: string; apiKey: string; headers: Record<string, string> },
   batch: string[]
 ): Promise<string[]> {
   const request = formatNumberedRequest(batch)
@@ -54,6 +64,7 @@ async function translateBatch(
       endpoint: llm.endpoint,
       model: llm.model,
       apiKey: llm.apiKey,
+      headers: llm.headers,
       messages: [
         { role: 'system', content: system },
         { role: 'user', content: request }

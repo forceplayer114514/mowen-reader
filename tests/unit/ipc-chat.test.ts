@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: never[]) => unknown>(),
   streamChat: vi.fn(),
   listModels: vi.fn(),
+  fetchLlmUsage: vi.fn(),
   openExternal: vi.fn(async () => {})
 }))
 
@@ -34,7 +35,8 @@ vi.mock('electron', () => ({
 
 vi.mock('../../src/main/llm/client', () => ({
   streamChat: (options: unknown) => mocks.streamChat(options),
-  listModels: (options: unknown) => mocks.listModels(options)
+  listModels: (options: unknown) => mocks.listModels(options),
+  fetchLlmUsage: (options: unknown) => mocks.fetchLlmUsage(options)
 }))
 
 import { database, registerIpc } from '../../src/main/ipc'
@@ -296,8 +298,58 @@ describe('llm:listModels 复用密钥地址绑定', () => {
     await expect(call('llm:listModels', null)).resolves.toEqual({ models: ['gpt-test'], endpoint: 'https://api.openai.com/v1' })
     expect(mocks.listModels).toHaveBeenCalledWith({
       endpoint: 'https://api.openai.com/v1',
-      apiKey: 'sk-真的密钥'
+      apiKey: 'sk-真的密钥',
+      // 自定义服务不带任何额外请求头,也没有单独的清单地址。
+      headers: {},
+      modelsEndpoint: null
     })
+  })
+
+  it('换成 OpenCode Go 套餐之后,取模型走 Go 的清单地址并带上会话头', async () => {
+    call('settings:set', null, 'llmProvider', 'opencode-go')
+    call('settings:set', null, 'llmEndpoint', 'https://opencode.ai/inference/go/openai/v1')
+    call('secrets:setApiKey', null, 'sk-go')
+    await call('llm:listModels', null)
+
+    const options = mocks.listModels.mock.calls.at(-1)?.[0] as {
+      modelsEndpoint: string
+      headers: Record<string, string>
+    }
+    expect(options.modelsEndpoint).toBe('https://opencode.ai/inference/go/v1/models')
+    expect(options.headers['x-opencode-session']).toMatch(/^ses_[0-9a-f]{32}$/)
+    expect(options.headers['User-Agent']).toMatch(/^mowen-reader\//)
+
+    // 再取一次:同一个安装、同一处调用算出来的会话号必须还是它,否则提示词缓存永远命中不了。
+    await call('llm:listModels', null)
+    const again = mocks.listModels.mock.calls.at(-1)?.[0] as { headers: Record<string, string> }
+    expect(again.headers['x-opencode-session']).toBe(options.headers['x-opencode-session'])
+  })
+
+  it('没有额度接口的服务查询用量时回一句人话,不当成请求失败', async () => {
+    // 设置表在整个文件里是共用一份的,这里显式摆回自定义服务,
+    // 不然上一条用例留下的 Go 预设会让这条测不到自己想测的东西。
+    call('settings:set', null, 'llmProvider', 'custom')
+    call('settings:set', null, 'llmEndpoint', 'https://api.openai.com/v1')
+    call('secrets:setApiKey', null, 'sk-真的密钥')
+    await expect(call('llm:usage', null) as Promise<unknown>).rejects.toThrow(/没有可查询的用量/)
+    expect(mocks.fetchLlmUsage).not.toHaveBeenCalled()
+  })
+
+  it('Go 套餐查询用量走 Go 的用量接口,头里带着会话号', async () => {
+    mocks.fetchLlmUsage.mockResolvedValueOnce({ rolling: null, weekly: null, monthly: null })
+    call('settings:set', null, 'llmProvider', 'opencode-go')
+    call('settings:set', null, 'llmEndpoint', 'https://opencode.ai/inference/go/openai/v1')
+    call('secrets:setApiKey', null, 'sk-go')
+    await call('llm:usage', null)
+
+    const options = mocks.fetchLlmUsage.mock.calls.at(-1)?.[0] as {
+      url: string
+      apiKey: string
+      headers: Record<string, string>
+    }
+    expect(options.url).toBe('https://opencode.ai/inference/go/v1/usage')
+    expect(options.apiKey).toBe('sk-go')
+    expect(options.headers['User-Agent']).toMatch(/^mowen-reader\//)
   })
 })
 

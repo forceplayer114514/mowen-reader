@@ -63,8 +63,10 @@ import {
   assertSafeLlmEndpoint,
   llmEndpointOrigin
 } from './llm/endpoint'
-import { listModels, streamChat } from './llm/client'
+import { listModels, streamChat, fetchLlmUsage } from './llm/client'
 import { bindSessionLifecycle, createSessionRegistry } from './llm/session'
+import { opencodeSessionScope } from './llm/session-id'
+import { llmRequestContext } from './llm/request-context'
 import { dbFile } from './paths'
 import { clearApiKey, readApiKey, setApiKey } from './secrets'
 import { abortTranslation, disposeTranslation, registerTranslationIpc } from './translation-ipc'
@@ -524,7 +526,29 @@ export function registerIpc(): void {
     const stored = readApiKey()
     if (!stored) throw new Error('请先填写 API 密钥')
     assertKeyBoundToEndpoint(stored.origin, endpoint)
-    return listModels({ endpoint, apiKey: stored.key })
+    const { provider, headers } = llmRequestContext(database(), 'models')
+    return listModels({
+      endpoint,
+      apiKey: stored.key,
+      headers,
+      // 预设给了清单地址就用它(OpenCode Go 的清单不在聊天基址下面),
+      // 没给就还是老行为,在基址后面接 /models。
+      modelsEndpoint: provider.modelsUrl
+    })
+  })
+
+  // 套餐用量。没有可查额度的服务(自定义接口)直接回一句人话,不假装有。
+  // 和 listModels 一样:地址先过安全校验、密钥必须绑定在这个地址上,才发出去。
+  ipcMain.handle('llm:usage', async () => {
+    const endpoint = getSetting(database(), 'llmEndpoint') ?? ''
+    if (!endpoint) throw new Error('请先填写接口地址')
+    assertSafeLlmEndpoint(endpoint)
+    const { provider, headers } = llmRequestContext(database(), 'usage')
+    if (!provider.usageUrl) throw new Error('当前接口没有可查询的用量')
+    const stored = readApiKey()
+    if (!stored) throw new Error('请先填写 API 密钥')
+    assertKeyBoundToEndpoint(stored.origin, endpoint)
+    return fetchLlmUsage({ url: provider.usageUrl, apiKey: stored.key, headers })
   })
 
   ipcMain.handle('chat:start', async (event, input: StartChatInput): Promise<string> => {
@@ -556,6 +580,10 @@ export function registerIpc(): void {
     const apiKey = stored.key
 
     const session = sessions.start()
+    // 会话号在这里就定下来:同一个对话的每一轮都用同一个 scope 算,
+    // 服务端才能把这几轮认成同一个对话去复用缓存。不属于任何对话的请求
+    // (设置页的连通性测试)每次一个新号,见 llm/session-id.ts。
+    const { headers: requestHeaders } = llmRequestContext(database(), opencodeSessionScope(input.conversationId))
     let savedMessage: MessageRecord | null = null
     const persisted = (result: ChatDoneResult): ChatDoneResult => input.conversationId
       ? { ...result, savedMessage } : result
@@ -603,6 +631,7 @@ export function registerIpc(): void {
         apiKey,
         messages: input.messages,
         signal: session.signal,
+        headers: requestHeaders,
         onChunk: (text) => {
           if (input.conversationId && text) {
             // 先同步落盘再显示；关窗、刷新或进程退出不依赖渲染层补写。

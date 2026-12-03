@@ -739,8 +739,9 @@ test('拖选一句话会画出高亮,点一下这块高亮就取消掉', async (
   // 配色是画在 <g> 元素的属性上的(marks-pane 把传进去的 styles 原样 setAttribute
   // 到这个元素上),不是给文字加背景色。
   await expect(highlight).toHaveAttribute('fill', '#f2c14e')
-  // 选区被收走了,原生的蓝色选中块不会再压在自定义高亮上面。
-  expect(await chapterSelectionText(h)).toBe('')
+  // 选区留着(不然 Ctrl+C 复制不出东西),但已经被标记成"不上色":
+  // 原生的蓝色选中块不会再压在自定义高亮上面。
+  expect((await chapterSelectionText(h)).length).toBeGreaterThan(0)
 
   await clickChapterHighlight(h)
 
@@ -798,6 +799,47 @@ test('拖选一段整个落在书内链接里的文字,书不会跳走,那个链
   await expect(h.page.getByTestId('reader-foot')).toContainText('第二章 被引到的那一章', {
     timeout: 20_000
   })
+})
+
+test('松手之后选区还留着,Ctrl+C 能把这段文字复制走', async () => {
+  const h = await launch()
+  await importFixture(h)
+  await enableSelectionStore(h)
+  await h.page.getByTestId('book-card').first().click()
+  await h.page.getByTestId('reader-page').waitFor()
+  await waitForLocationsReady(h)
+
+  await slowDragSelectInChapter(h)
+  await expect(chapterHighlights(h)).toHaveCount(1)
+
+  // 一、选区还在。以前松手就 removeAllRanges(),浏览器手里没有选区,Ctrl+C 什么也拿不到;
+  // 这条断言钉住的正是"复制的前提",它一旦红了,上面那套功能就等于不存在。
+  const selected = (await chapterSelectionText(h)).trim()
+  expect(selected, '松手之后选区必须还在,否则 Ctrl+C 复制不出任何东西').not.toBe('')
+
+  // 二、选区还在,但不再上色:章节文档被标成 quiet,样式表里把 ::selection 画成透明。
+  const paint = await h.page.evaluate(() => {
+    const frame = document.querySelector<HTMLIFrameElement>('[data-testid="reader-page"] iframe')
+    const doc = frame?.contentDocument
+    if (!doc) return null
+    return {
+      className: doc.documentElement.className,
+      style: doc.getElementById('mowen-selection-style')?.textContent ?? ''
+    }
+  })
+  expect(paint?.className, '选区要留着,得先标成"不上色"').toContain('mowen-quiet-selection')
+  expect(paint?.style).toContain('background-color: transparent')
+
+  // 三、真的按一次 Ctrl+C,再从主进程剪贴板读回来。
+  // 程序化 focus 不会动选区(只有点击才会把选区收成光标),所以这里可以先把焦点
+  // 送进章节文档再按键——按键必须落到"手里握着选区"的那份文档上才会真的复制。
+  await h.page.evaluate(() => {
+    const frame = document.querySelector<HTMLIFrameElement>('[data-testid="reader-page"] iframe')
+    frame?.contentWindow?.focus()
+  })
+  await h.page.keyboard.press('Control+c')
+  const clipboard = await h.app.evaluate(({ clipboard }) => clipboard.readText())
+  expect(clipboard, 'Ctrl+C 之后剪贴板里应该有这段正文').toContain(selected.slice(0, 8))
 })
 
 test('换主题时高亮按新配色重画,既不消失也不会叠成两块,点一下照样取消得掉', async () => {

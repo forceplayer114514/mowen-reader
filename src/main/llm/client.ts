@@ -1,5 +1,6 @@
 import { classifyHttpError, classifyNetworkError, redactCredentials } from './errors'
 import { createSseParser } from './sse'
+import { parseLlmUsage, type LlmUsage } from '../../shared/llm-providers'
 
 export interface StreamOptions {
   endpoint: string
@@ -8,6 +9,12 @@ export interface StreamOptions {
   messages: { role: string; content: string }[]
   signal: AbortSignal
   onChunk: (text: string) => void
+  /**
+   * 服务额外要求的请求头(见 shared/llm-providers.ts 的 llmRequestHeaders)。
+   * 拼在 Authorization / Content-Type 之前,所以它永远盖不掉这两项——密钥和
+   * 内容类型只能由这里决定,不能让一个预设把它们换掉。
+   */
+  headers?: Record<string, string>
   /** 仅测试注入;缺省用全局 fetch */
   fetchImpl?: typeof fetch
   /** 仅测试缩短期限;生产请求最多等待一分钟。 */
@@ -17,6 +24,13 @@ export interface StreamOptions {
 export interface ListModelsOptions {
   endpoint: string
   apiKey: string
+  /** 服务额外要求的请求头,同 StreamOptions.headers。 */
+  headers?: Record<string, string>
+  /**
+   * 模型清单的绝对地址。缺省在 endpoint 后面接 /models。
+   * OpenCode Go 这类"清单不在基址下面"的服务靠它指出正确位置。
+   */
+  modelsEndpoint?: string | null
   /** 仅测试注入;缺省用全局 fetch */
   fetchImpl?: typeof fetch
   /** 仅测试缩短期限;生产请求最多等待十五秒。 */
@@ -27,6 +41,17 @@ export interface ModelsResult {
   models: string[]
   /** 实际可用的 OpenAI 兼容基址；通常与用户填写的一致。 */
   endpoint: string
+}
+
+export interface UsageOptions {
+  /** 用量接口的绝对地址,由预设给出(见 shared/llm-providers.ts 的 usageUrl)。 */
+  url: string
+  apiKey: string
+  headers?: Record<string, string>
+  /** 仅测试注入;缺省用全局 fetch */
+  fetchImpl?: typeof fetch
+  /** 仅测试缩短期限;生产请求最多等待十五秒。 */
+  timeoutMs?: number
 }
 
 const COMPLETIONS_PATH = '/chat/completions'
@@ -107,6 +132,7 @@ export async function streamChat(options: StreamOptions): Promise<void> {
   const request = (endpoint: string): Promise<Response> => doFetch(chatUrl(endpoint), {
     method: 'POST',
     headers: {
+      ...options.headers,
       'Content-Type': 'application/json',
       Authorization: `Bearer ${options.apiKey}`
     },
@@ -197,7 +223,7 @@ async function listModelsAt(options: ListModelsOptions, endpoint: string): Promi
   let response: Response
   try {
     response = await doFetch(modelsUrl(endpoint), {
-      headers: { Authorization: `Bearer ${options.apiKey}` },
+      headers: { ...options.headers, Authorization: `Bearer ${options.apiKey}` },
       signal
     })
   } catch (error) {
@@ -234,6 +260,48 @@ async function listModelsAt(options: ListModelsOptions, endpoint: string): Promi
   }
 }
 
+/**
+ * 读一次套餐用量。密钥同样只在这里进入请求头,错误信息里一律打码。
+ *
+ * 解析交给 parseLlmUsage(shared/llm-providers.ts):形状不对时它给出全 null,
+ * 设置页显示"这个服务没有回报用量"——比抛一个看不懂的解析错误有用。
+ */
+export async function fetchLlmUsage(options: UsageOptions): Promise<LlmUsage> {
+  const doFetch = options.fetchImpl ?? fetch
+  const signal = AbortSignal.timeout(options.timeoutMs ?? MODELS_TIMEOUT_MS)
+  const networkMessage = (error: unknown): string =>
+    classifyNetworkError(signal.aborted ? signal.reason : error)
+  let response: Response
+  try {
+    response = await doFetch(options.url, {
+      headers: { ...options.headers, Authorization: `Bearer ${options.apiKey}` },
+      signal
+    })
+  } catch (error) {
+    throw new Error(networkMessage(error) || '查询用量已停止')
+  }
+
+  let body: string
+  try {
+    body = await response.text()
+  } catch (error) {
+    throw new Error(networkMessage(error) || '查询用量已停止')
+  }
+  if (!response.ok) {
+    throw new Error(
+      redactCredentials(classifyHttpError(response.status, body, options.apiKey), options.apiKey)
+    )
+  }
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(body)
+  } catch {
+    throw new Error('用量接口返回的内容格式不正确')
+  }
+  return parseLlmUsage(parsed)
+}
+
 function rootV1Endpoint(endpoint: string): string | null {
   try {
     const url = new URL(endpoint)
@@ -248,6 +316,13 @@ function rootV1Endpoint(endpoint: string): string | null {
 
 /** 从 OpenAI 兼容接口读取模型 id；密钥仍只存在于主进程。 */
 export async function listModels(options: ListModelsOptions): Promise<ModelsResult> {
+  // 预设明确给了清单地址时只认它:那条路上的地址和聊天基址不是同一个前缀
+  // (OpenCode Go 就是这样),拿聊天基址再拼一次只会拼出一个不存在的路径。
+  // 报回去的 endpoint 仍然是用户填的聊天基址——设置页会把返回值写回设置表,
+  // 不能让一个"取模型用的地址"偷偷顶掉真正要用的聊天地址。
+  if (options.modelsEndpoint) {
+    return { models: await listModelsAt(options, options.modelsEndpoint), endpoint: options.endpoint }
+  }
   try {
     return { models: await listModelsAt(options, options.endpoint), endpoint: options.endpoint }
   } catch (error) {

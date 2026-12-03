@@ -12,7 +12,7 @@
 
 下载 `.dmg`,拖进「应用程序」,然后**右键点击应用图标,选「打开」**,在弹窗里再点一次「打开」。只需做这一次。
 
-Apple M 系列芯片下载文件名含 `Apple-Silicon-M-series` 的版本；Intel Mac 下载含 `Mac-Intel` 的版本。不确定时，在  →「关于本机」查看芯片或处理器。
+Apple M 系列芯片下载文件名含 `arm64` 的版本；Intel Mac 下载含 `x64` 的版本。不确定时，在  →「关于本机」查看芯片或处理器。
 
 若提示「已损坏,无法打开」,在终端执行:
 
@@ -22,7 +22,7 @@ xattr -cr "/Applications/墨问.app"
 
 ### Windows
 
-下载 `.exe` 运行。若出现蓝色的「Windows 已保护你的电脑」,点「更多信息」→「仍要运行」。
+下载 `Mowen-<版本>-setup.exe` 运行。若出现蓝色的「Windows 已保护你的电脑」,点「更多信息」→「仍要运行」。
 
 ## 使用
 
@@ -85,10 +85,13 @@ EPUB / TXT 页脚的全书页码标为「约」，按固定正文位置估算，
 | OpenAI（[官方 API 文档](https://platform.openai.com/docs/api-reference)） | `https://api.openai.com/v1` | 你的 OpenAI API key | 填账号可用的模型 |
 | DeepSeek（[官方文档](https://api-docs.deepseek.com/)） | `https://api.deepseek.com` | 你的 DeepSeek API key | 填账号当前可用的模型；文档中的型号会变化 |
 | Ollama（[OpenAI 兼容文档](https://docs.ollama.com/api/openai-compatibility)） | `http://localhost:11434/v1` | 任意非空值，例如 `ollama` | 填本机已安装的模型 |
+| OpenCode Go 套餐（[官方文档](https://opencode.ai/docs/console/go/)） | 选「OpenCode Go 套餐」后自动填 `https://opencode.ai/inference/go/openai/v1` | 在 [OpenCode Console](https://opencode.ai/console/go) 的 Go 页面生成的 API 密钥 | 点「获取模型」从 Go 目录里选，例如 `kimi-k3` |
+
+设置里的「服务」有两项：**自定义（OpenAI 兼容）** 和你手填的任何服务；**OpenCode Go 套餐** 会把地址、模型候选和用量查询一起配好。选 Go 之后，墨问按官方要求给每个对话带一个稳定的 `x-opencode-session` 请求头（服务端据此路由并复用提示词缓存，所以同一个对话每轮都是同一个号，换一次启动也不变），并在 User-Agent 里报自己的名字。模型清单取自 `https://opencode.ai/inference/go/v1/models`，和聊天地址不是同一个前缀，所以由预设单独指出，不需要手动拼。设置页的「查询用量」会显示滚动 5 小时、本周、本月三段额度。
 
 API 密钥只由主进程写入操作系统加密存储,不进数据库,也不会同步到其他地方。出于安全考虑,接口地址改变后必须重新填写密钥;远程接口需使用 HTTPS,本机回环地址可使用 HTTP。
 
-拖选正文后松开鼠标即加入高亮,可同时选多段;点击引用可移除。发送时引用会随问题一起提交,发送后临时高亮会清除。对话按原文 CFI 位置保存,翻页或调整字号不会中断当前对话;翻回原文附近仍可找回旧记录。句子跨页时可点「合并下一页」临时并排查看,再翻页会收回双页。
+拖选正文后松开鼠标即加入高亮,可同时选多段;点击引用可移除。选中的文字会一直留在选区里——这就是**按 Ctrl / ⌘ + C 能把刚划的原文复制走**的原因（页面上只显示自定义高亮，原生蓝色选中块被临时画成透明，不会叠成两层）。右键也有「复制 / 全选」。发送时引用会随问题一起提交,发送后临时高亮会清除。对话按原文 CFI 位置保存,翻页或调整字号不会中断当前对话;翻回原文附近仍可找回旧记录。句子跨页时可点「合并下一页」临时并排查看,再翻页会收回双页。
 
 上下文超限时按“目录缩为当前章节附近 → 删除最早问答 → 删除整个目录 → 仍超限则报错、不截断正文”的顺序裁剪。
 

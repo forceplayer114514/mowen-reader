@@ -841,6 +841,59 @@ input[type='checkbox'] {
   margin: 14px 0 0;
 }
 
+/* 套餐用量:三段额度并排,窄屏自动换行。进度条只是把百分比画出来,
+   真正的数值始终写在旁边那行文字里,不靠颜色单独表意。 */
+.settings__usage {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 12px 14px;
+  background: var(--bg);
+  border-radius: var(--radius-sm);
+}
+
+.settings__usage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--fg-soft);
+  font-size: 12px;
+}
+
+.settings__usage-meters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.settings__usage-meter {
+  flex: 1 1 150px;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--fg-soft);
+}
+
+.settings__usage-meter strong {
+  color: var(--fg-muted);
+  font-weight: 500;
+}
+
+.settings__usage-bar {
+  height: 4px;
+  background: color-mix(in srgb, var(--fg) 12%, transparent);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.settings__usage-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
 .backup-settings__body { display: grid; gap: 14px; padding-top: 18px; }
 .backup-settings__location { min-width: 0; display: grid; gap: 4px; padding: 12px 14px; border-radius: var(--radius-sm); background: var(--bg); }
 .backup-settings__location small { color: var(--fg-muted); }

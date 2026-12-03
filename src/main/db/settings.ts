@@ -20,6 +20,7 @@ export const ALLOWED_SETTING_KEYS = [
   'shortcutToc',
   'shortcutBookmark',
   'llmEndpoint',
+  'llmProvider',
   'llmModel',
   'llmSystemPrompt',
   'llmContextLimit',

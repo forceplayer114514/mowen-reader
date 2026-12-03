@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { isSelectionQuiet } from '../../src/renderer/reader/selection-quiet'
 import type { ReaderEngine } from '../../src/renderer/reader/types'
 
 /**
@@ -29,9 +30,34 @@ vi.mock('epubjs', () => ({ default: () => hub.book }))
 // 所以"拖出 iframe 在外面松手"那条路也能照着派发事件走一遍。
 let fakeWindow: EventTarget
 
-/** 章节文档的替身。捕获阶段的先后在单个 EventTarget 上体现为注册顺序。 */
+/**
+ * 章节文档的替身。捕获阶段的先后在单个 EventTarget 上体现为注册顺序。
+ *
+ * documentElement / head / createElement / getElementById 是给"选区留着但不上色"
+ * 那套逻辑落脚的(见 selection-quiet.ts):它只用这几个最普通的 DOM 方法,替身照着
+ * 实现一遍就够,不必为此把整份测试搬去 jsdom。
+ */
 function fakeDocument(): Document {
-  return new EventTarget() as unknown as Document
+  const classes = new Set<string>()
+  const styles = new Map<string, { id: string; tagName: string; textContent: string }>()
+  const documentElement = {
+    classList: {
+      add: (name: string): void => { classes.add(name) },
+      remove: (name: string): void => { classes.delete(name) },
+      contains: (name: string): boolean => classes.has(name)
+    }
+  }
+  const head = {
+    appendChild: (node: { id: string; tagName: string; textContent: string }): void => {
+      if (node.id) styles.set(node.id, node)
+    }
+  }
+  return Object.assign(new EventTarget(), {
+    documentElement,
+    head,
+    createElement: (tagName: string) => ({ tagName: tagName.toUpperCase(), id: '', textContent: '' }),
+    getElementById: (id: string) => styles.get(id) ?? null
+  }) as unknown as Document
 }
 
 interface FakeSelection {
@@ -403,7 +429,7 @@ describe('松手即划选', () => {
     return seen
   }
 
-  it('书内容里松手,选中的那段文字进入订阅者手里,选区被收走', async () => {
+  it('书内容里松手,选中的那段文字进入订阅者手里,选区留着给人复制', async () => {
     const f = createFakeEpub()
     const engine = await openEngine()
     const c = f.addContents('cfi-1', '他终于明白')
@@ -412,7 +438,27 @@ describe('松手即划选', () => {
     f.emit('mouseup', mouseEvent('mouseup'))
 
     expect(seen).toEqual([{ cfiRange: 'cfi-1', text: '他终于明白' }])
-    expect(c.selection.cleared).toBe(true)
+    expect(
+      c.selection.cleared,
+      '松手就把选区清掉,浏览器手里就没有选区了,Ctrl+C 复制不出一个字——用户明明刚拖过一段话'
+    ).toBe(false)
+    expect(
+      isSelectionQuiet(c.document),
+      '选区要留着,但不能让它再在页面上画一遍压在自定义高亮上:交给 selection-quiet 去把 ::selection 临时画成透明'
+    ).toBe(true)
+  })
+
+  it('下一次按下就恢复上色,新一轮拖选照样看得见', async () => {
+    const f = createFakeEpub()
+    const engine = await openEngine()
+    const c = f.addContents('cfi-1', '他终于明白')
+    watch(engine)
+
+    f.emit('mouseup', mouseEvent('mouseup'))
+    expect(isSelectionQuiet(c.document)).toBe(true)
+
+    c.document.dispatchEvent(new Event('mousedown'))
+    expect(isSelectionQuiet(c.document)).toBe(false)
   })
 
   it('手指松开(touchend)一样算一次划选', async () => {
@@ -485,8 +531,10 @@ describe('松手即划选', () => {
       seen.map((q) => q.cfiRange),
       '双页排版下两份文档各有各的选区。只收第一份的话,另一份里那段会一直留着,等用户下一次在别处松手才被翻出来,变成一段莫名其妙冒出来的引用'
     ).toEqual(['cfi-left', 'cfi-right'])
-    expect(left.selection.cleared).toBe(true)
-    expect(right.selection.cleared).toBe(true)
+    expect(left.selection.cleared).toBe(false)
+    expect(right.selection.cleared).toBe(false)
+    expect(isSelectionQuiet(left.document)).toBe(true)
+    expect(isSelectionQuiet(right.document)).toBe(true)
   })
 
   it('订阅者抛异常时选区还留着,用户手里至少还有可复制的文字', async () => {

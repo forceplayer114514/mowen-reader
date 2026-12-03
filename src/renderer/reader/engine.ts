@@ -1,6 +1,7 @@
 import ePub, { EpubCFI, type Book, type Contents, type NavItem, type Rendition } from 'epubjs'
 import { makeRangeCfi } from './cfi'
 import { normalizeChapterHref, resolveNavigationHref } from './href'
+import { installSelectionStyle, quietConsumedSelection } from './selection-quiet'
 import type {
   OpenOptions,
   AnnotationMarker,
@@ -678,7 +679,7 @@ export function createEngine(container: HTMLElement): ReaderEngine {
   }
 
   /**
-   * 把书内容里当前选中的那段文字交给订阅者,并把选区收走。
+   * 把书内容里当前选中的那段文字交给订阅者,并把原生选区的"画法"收起来。
    *
    * 为什么不直接用 epub.js 的 selected 事件:那个事件是从**最后一次选区变化**起算
    * 250 毫秒的防抖(node_modules/epubjs/src/contents.js 的 onSelectionChange),不是
@@ -693,14 +694,15 @@ export function createEngine(container: HTMLElement): ReaderEngine {
    * 见 contents.js 的 cfiFromRange 与 triggerSelectedEvent),所以算出来的字符串跟
    * 事件给的完全一致,换驱动方式不会换掉范围的写法。
    *
-   * 收走选区还顺带把 epub.js 那边还挂着的防抖掐掉:定时器到点时读到的是空选区,
-   * 而它只在选区非折叠时才往外发事件,所以松手之后不会再补一次。
+   * **选区不再清掉**。以前这里收尾是 selection.removeAllRanges(),图的是不让原生的
+   * 蓝色选中块盖在随后加上的自定义高亮上;代价是松手之后浏览器手里没有选区,
+   * Ctrl+C 复制不出任何东西——用户明明刚拖过一段话,按复制却什么也没发生。现在改成
+   * 留选区、只临时把 ::selection 画成透明(见 selection-quiet.ts):画面上和以前
+   * 一样只剩高亮,但那段文字还在选着,Ctrl+C 走浏览器原生那条路,复制得到。
    *
-   * 选区只在真的被人用掉的时候才清:原生的蓝色选中块会盖在随后加上的自定义高亮
-   * 上面,两层颜色叠在一起看不出哪句已经选进引用了。反过来,没人订阅、或者这次
-   * 什么文字都没选中(比如拖过了段落之间的空隙、或者只是点了一下),一定不能动
-   * 选区——清掉它换不来任何东西,用户看到的只是自己刚拖出来的一段话无声无息地
-   * 消失,连复制都做不到。
+   * 没人订阅、或者这次什么文字都没选中(比如拖过了段落之间的空隙、或者只是点了一下)
+   * 时同样不能动选区:清掉它换不来任何东西,用户看到的只是自己刚拖出来的一段话
+   * 无声无息地消失,连复制都做不到。
    *
    * 每份渲染出来的章节文档都要走一遍,不能碰到第一份有选区的就收工。双页排版下
    * 同时渲染着两份文档,它们各有各的选区,互不影响:只处理第一份的话,另一份里
@@ -766,11 +768,13 @@ export function createEngine(container: HTMLElement): ReaderEngine {
       for (const cb of round) {
         if (selectionListeners.includes(cb)) cb(cfiRange, text, point, startCfi)
       }
-      // 通知完了才收选区,顺序不能倒过来。这是鼠标事件的回调,没有任何调用栈接得住
-      // 订阅者抛出来的异常:先收选区的话,一个订阅者炸了,后面的订阅者收不到通知,
+      // 通知完了才动选区,顺序不能倒过来。这是鼠标事件的回调,没有任何调用栈接得住
+      // 订阅者抛出来的异常:先动选区的话,一个订阅者炸了,后面的订阅者收不到通知,
       // 而选区已经没了——引用没加上,用户手里连可复制的文字都不剩。留着选区,至少
       // 他刚拖出来的那段话还在。
-      selection.removeAllRanges()
+      //
+      // 动的方式也只剩"别画它",不再 removeAllRanges():那段文字要留着给 Ctrl+C。
+      quietConsumedSelection(contents.document)
     }
   }
 
@@ -1029,6 +1033,16 @@ export function createEngine(container: HTMLElement): ReaderEngine {
       theme = opts.theme
       nextRendition.themes.fontSize(`${opts.fontSize}px`)
       currentFontSize = opts.fontSize
+      // 每章文档一渲染出来就先补一份"选区不上色"的样式,见 selection-quiet.ts。
+      // 挂在这里而不是等第一次划选:Ctrl+C 要在用户第一次拖选之前就能用,
+      // 而 consumeSelection 那一刻再补也来得及,只是多一次碰运气。
+      // epub.js 的类型声明里没有稳定的 hooks 形状,按能力检查着用。
+      const contentHooks = (nextRendition as unknown as {
+        hooks?: { content?: { register?: (cb: (contents: unknown) => void) => void } }
+      }).hooks
+      contentHooks?.content?.register?.((contents) => {
+        installSelectionStyle((contents as Contents | undefined)?.document)
+      })
       // 首屏即按存下的排版预设渲染,避免先默认后跳变。高亮/注释/位置都不动,
       // 只是这次 open 之后量出来的分页天然就是新排版下的页码。
       // 首屏直接按预设排:这时还没有渲染出的章节,override 只进 _overrides 表,

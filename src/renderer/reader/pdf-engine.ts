@@ -4,6 +4,7 @@ import pdfStyles from 'pdfjs-dist/web/pdf_viewer.css?inline'
 import { loadPdf, pdfError } from './pdf'
 import { makeRangeCfi } from './cfi'
 import { layoutPdfOcrWords, mergePdfTextRects } from './pdf-selection'
+import { quietConsumedSelection } from './selection-quiet'
 import type { PdfOcrRegion, PdfOcrResult } from '../../shared/pdf-ocr-types'
 import { splitPdfParagraphs } from '../../shared/book-translation'
 import type { AnnotationMarker, BookSearchResult, PersistentHighlightItem, ReaderEngine, ReadingTool, SelectionPoint, ThemeName, TocItem, VisibleRange, PdfViewSettings, OpenOptions } from './types'
@@ -476,7 +477,9 @@ export function createPdfEngine(container: HTMLElement): ReaderEngine {
           const cfi = new EpubCFI(range, base(number))
           const start = new EpubCFI(range, base(number)); start.collapse(true)
           selections.forEach((cb) => cb(cfi.toString(), text, null, start.toString()))
-          selection.removeAllRanges()
+          // 选区留着不删:删掉之后 Ctrl+C 复制不出东西。只把 ::selection 临时画成
+          // 透明,原生选中块就不会压在自定义高亮上,文字却还在选着(见 selection-quiet.ts)。
+          quietConsumedSelection(doc)
           swallowClick = true
         }
         doc.addEventListener('mouseup', consume)
