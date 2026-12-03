@@ -25,6 +25,8 @@ export const ALLOWED_SETTING_KEYS = [
   'llmSystemPrompt',
   'llmContextLimit',
   'sidebarWidth',
+  'ttsEngine',
+  'ttsAccent',
   'readingGoalMinutes',
   'translation.mode',
   'translation.onlineConsent',

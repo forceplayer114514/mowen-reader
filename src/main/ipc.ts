@@ -76,6 +76,7 @@ import { sanitizeExcerptFilename } from '../shared/excerpts'
 import { createBackup, installRestore, prepareRestore, readBackupConfig, RestoreRollbackError, writeBackupConfig } from './backup'
 import { disposePdfOcr, registerPdfOcrIpc } from './pdf-ocr-ipc'
 import { registerBookTranslationIpc } from './book-translation-ipc'
+import { registerTtsIpc } from './tts-ipc'
 
 let db: Db | null = null
 let backupBusy = false
@@ -175,6 +176,7 @@ export function registerIpc(): void {
   registerTranslationIpc(database)
   registerPdfOcrIpc(database)
   registerBookTranslationIpc(database)
+  registerTtsIpc()
   ipcMain.handle('highlights:list', (_event, bookId: string) => {
     annotationId(bookId)
     return listHighlights(database(), bookId)

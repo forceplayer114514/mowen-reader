@@ -4,7 +4,9 @@ export const SETTING_KEYS = {
   model: 'llmModel',
   systemPrompt: 'llmSystemPrompt',
   contextLimit: 'llmContextLimit',
-  sidebarWidth: 'sidebarWidth'
+  sidebarWidth: 'sidebarWidth',
+  ttsEngine: 'ttsEngine',
+  ttsAccent: 'ttsAccent'
 } as const
 
 export const DEFAULT_CONTEXT_LIMIT = 8000

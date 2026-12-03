@@ -162,10 +162,14 @@ const api = {
   hasApiKey: (): Promise<boolean> => ipcRenderer.invoke('secrets:hasApiKey'),
   setApiKey: (key: string): Promise<void> => ipcRenderer.invoke('secrets:setApiKey', key),
   clearApiKey: (): Promise<void> => ipcRenderer.invoke('secrets:clearApiKey'),
-  listModels: (): Promise<{ models: string[]; endpoint: string }> => ipcRenderer.invoke('llm:listModels'),
-  // 套餐用量(滚动 5 小时 / 每周 / 每月)。没有额度接口的服务会抛一句人话,
+  listModels: (): Promise<{ models: string[]; endpoint: string }> => ipcRenderer.invoke('llm:listModels'),  // 套餐用量(滚动 5 小时 / 每周 / 每月)。没有额度接口的服务会抛一句人话,
   // 设置页照常把这句话显示出来,不做特殊分支。
   llmUsage: (): Promise<LlmUsage> => ipcRenderer.invoke('llm:usage'),
+
+  // 朗读音频:主进程去取(单词走真人录音、整句走合成音),渲染层只负责播。
+  // 只传文字和口音,渲染层没有能力让主进程去请求任意地址。
+  ttsSpeak: (input: { text: string; accent?: 'us' | 'uk' }): Promise<{ mime: string; data: ArrayBuffer; source: string }> =>
+    ipcRenderer.invoke('tts:speak', input),
 
   startChat: (input: StartChatInput): Promise<string> => ipcRenderer.invoke('chat:start', input),
   abortChat: (requestId: string): Promise<void> => ipcRenderer.invoke('chat:abort', requestId),

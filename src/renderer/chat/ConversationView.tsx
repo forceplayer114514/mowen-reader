@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { MessageRecord, QuoteRecord } from '@shared/types'
 import type { ChatState } from './useChat'
 import { renderMarkdown } from './markdown'
 import QuoteChips from './QuoteChips'
 import { claimSpeech, speechChunks } from '../reader/ReadAloud'
+import { createOnlineSpeech } from '../reader/speech'
 
 /** 翻译结果的落盘格式（见 translation-ipc）：成功后可直接收藏，不再联网。 */
 export function isTranslationContent(content: string): boolean {
@@ -14,9 +15,12 @@ function TranslationSpeech({ text }: { text: string }) {
   const [playing, setPlaying] = useState(false)
   const release = useRef<(() => boolean) | null>(null)
   const token = useRef(0)
+  // 和阅读页的「朗读」用同一个播放器:在线取音频、系统语音兜底。
+  const player = useMemo(() => createOnlineSpeech('us'), [])
 
   function stop(): void {
     token.current++
+    player.stop()
     if (release.current?.()) window.speechSynthesis?.cancel()
     release.current = null
     setPlaying(false)
@@ -24,8 +28,27 @@ function TranslationSpeech({ text }: { text: string }) {
 
   useEffect(() => () => {
     token.current++
+    player.stop()
     if (release.current?.()) window.speechSynthesis?.cancel()
   }, [])
+
+  /** 系统语音兜底:在线取不到音频,或者这段文字本来就不该走英文合成音时用它。 */
+  function speakWithSystem(
+    chunks: string[],
+    index: number,
+    id: number,
+    lang: string,
+    voice: SpeechSynthesisVoice | undefined
+  ): void {
+    if (id !== token.current) return
+    if (index === chunks.length) { stop(); return }
+    const utterance = new SpeechSynthesisUtterance(chunks[index])
+    utterance.lang = lang
+    utterance.voice = voice ?? null
+    utterance.onend = () => speakWithSystem(chunks, index + 1, id, lang, voice)
+    utterance.onerror = () => { if (id === token.current) stop() }
+    window.speechSynthesis.speak(utterance)
+  }
 
   function play(): void {
     const chunks = speechChunks(text)
@@ -36,17 +59,25 @@ function TranslationSpeech({ text }: { text: string }) {
     const voice = window.speechSynthesis.getVoices().find((item) => item.lang.toLowerCase().startsWith(lang.slice(0, 2).toLowerCase()))
     setPlaying(true)
     window.speechSynthesis.cancel()
-    function speak(index: number): void {
+
+    async function speakOnline(index: number): Promise<void> {
       if (id !== token.current) return
       if (index === chunks.length) { stop(); return }
-      const utterance = new SpeechSynthesisUtterance(chunks[index])
-      utterance.lang = lang
-      utterance.voice = voice ?? null
-      utterance.onend = () => speak(index + 1)
-      utterance.onerror = () => { if (id === token.current) stop() }
-      window.speechSynthesis.speak(utterance)
+      try {
+        const played = await player.speak(chunks[index], 1)
+        if (!played || id !== token.current) return
+      } catch {
+        // 在线这条路不通就退回系统语音,别让按钮变成摆设。
+        speakWithSystem(chunks, index, id, lang, voice)
+        return
+      }
+      await speakOnline(index + 1)
     }
-    speak(0)
+
+    // 在线来源是英文朗读(句子走 en 合成音、单词走英文真人录音);
+    // 中文原文仍旧交给系统语音,免得用英文发音去念中文。
+    if (lang === 'en-US') void speakOnline(0)
+    else speakWithSystem(chunks, 0, id, lang, voice)
   }
 
   return <button type="button" className="button--ghost" data-testid="translation-speak"

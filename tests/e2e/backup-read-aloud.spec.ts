@@ -6,8 +6,18 @@ import { buildFixturePdf } from '../../scripts/make-fixture-pdf'
 
 test.afterEach(closeAllApps)
 
+/**
+ * 这几条验的是"系统语音"那条路(替身掉 speechSynthesis 再断言读了什么),所以先把
+ * 朗读引擎钉在 system 上。默认值是在线语音,不钉住的话这些断言会去等一个真实的在线
+ * 音频请求,断言的却是 speechSynthesis,跑起来只会莫名其妙地红。
+ */
+async function pinSystemVoice(h: { page: import('@playwright/test').Page }): Promise<void> {
+  await h.page.evaluate(() => window.api.setSetting('ttsEngine', 'system'))
+}
+
 test('settings can create a complete sync-folder backup and reader can control system speech', async () => {
   const h = await launch()
+  await pinSystemVoice(h)
   await importFixture(h)
   const cloud = join(h.userData, 'fake-cloud')
   mkdirSync(cloud)
@@ -53,6 +63,7 @@ test('settings can create a complete sync-folder backup and reader can control s
 
 test('clicking a word starts reading there rather than at the page beginning', async () => {
   const h = await launch()
+  await pinSystemVoice(h)
   await h.page.evaluate(() => {
     ;(window as any).__spoken = []
     Object.defineProperty(window, 'speechSynthesis', { configurable: true, value: {
@@ -84,6 +95,7 @@ test('clicking a word starts reading there rather than at the page beginning', a
 
 test('PDF read-aloud starts at a clicked word in the text layer', async () => {
   const h = await launch()
+  await pinSystemVoice(h)
   await h.page.evaluate(() => {
     ;(window as any).__spoken = []
     Object.defineProperty(window, 'speechSynthesis', { configurable: true, value: {
